@@ -2,7 +2,7 @@
 
 ## Responsibility split
 
-`coveragectl` owns Cycle/Build/Git context, neutral metadata creation, Archive inspection, Mach-O/dSYM identity checks, artifact hashing, Build registration and GET verification. The host owns `xcodebuild archive`, signing, IPA export and distribution. `CodeCoverageKit` reads the injected metadata and later uploads only Run metadata, SHA-256 and `.profraw`.
+`coveragectl` owns Cycle/Build/Git context, neutral metadata creation, Archive inspection, Mach-O/dSYM identity checks, artifact hashing, Build registration and GET verification. The host owns `xcodebuild archive`, signing, IPA export and distribution. `CodeCoverageKit` reads the injected metadata and later uploads Run metadata, SHA-256 and either raw `.profraw` or same-Build offline-merged indexed `.profdata` with provenance. It does not upload Build artifacts; see `RuntimeBehavior.md` and `OfflineProfileMerge.md` for preparation and receipt semantics.
 
 An iOS process cannot reliably read the developer's Git checkout or MR, run `xcodebuild`, inspect a Mac `.xcarchive`, execute `dwarfdump`, or upload the registered executable and dSYM. Those operations therefore remain in `coveragectl`; moving them into the SDK would make binary identity unverifiable.
 
