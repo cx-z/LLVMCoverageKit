@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+from paths import repository_path
 
 VERSION = "20.1.8"
 HASHES = {
@@ -86,13 +87,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--developer-dir", default="/Applications/Xcode263.app/Contents/Developer")
+    parser.add_argument("--developer-dir", type=repository_path,
+                        help="Xcode Developer directory; defaults to DEVELOPER_DIR/xcode-select")
     parser.add_argument("--targets", nargs="+", choices=TARGETS, default=list(TARGETS))
     parser.add_argument("--jobs", type=int, default=6)
     args = parser.parse_args()
-    cache = args.cache.resolve()
+    cache = repository_path(args.cache)
+    args.output = repository_path(args.output)
     cache.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, DEVELOPER_DIR=args.developer_dir)
+    env = dict(os.environ)
+    if args.developer_dir is not None:
+        env["DEVELOPER_DIR"] = str(args.developer_dir)
     source = prepare_source(cache)
     tool_root = Path(__file__).resolve().parent
     selected = list(dict.fromkeys(["host", *args.targets]))

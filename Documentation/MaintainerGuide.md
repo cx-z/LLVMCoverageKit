@@ -36,4 +36,11 @@ True-device regression is required for lifecycle snapshots, overwrite-install pe
 
 ## Repository and release
 
+Source assets, SwiftPM/CocoaPods references and tool paths are relative to this
+SDK repository, independent of the caller's working directory or platform parent
+directory name. ProfileMerge tools resolve relative CLI filesystem arguments
+from the SDK root; external absolute paths remain supported. They use the selected
+Xcode (`DEVELOPER_DIR` / `xcode-select`) unless `--developer-dir` is supplied.
+Device storage remains rooted in the app sandbox and metadata URLs remain URLs.
+
 `CodeCoverageKit` is an independent Git repository distributed from `https://github.com/cx-z/CodeCoverageKit`. The platform parent is an organizational directory, not a monorepo. Keep SwiftPM and CocoaPods source ownership aligned, pin reviewed host integrations, and define semantic-version/tag ownership before publishing a stable release.

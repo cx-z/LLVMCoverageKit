@@ -10,6 +10,7 @@ import subprocess
 import struct
 import time
 import uuid
+from paths import repository_path
 
 HARNESS = r'''
 #include "CCKProfileMerge.h"
@@ -174,9 +175,14 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--framework',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--developer-dir',default='/Applications/Xcode263.app/Contents/Developer')
-    args=parser.parse_args(); root=args.output.resolve(); root.mkdir(parents=True,exist_ok=False)
-    env=dict(os.environ,DEVELOPER_DIR=args.developer_dir,CLANG_MODULE_CACHE_PATH=str(root/'modules'))
+    parser.add_argument('--developer-dir',type=repository_path,
+                        help='Xcode Developer directory; defaults to DEVELOPER_DIR/xcode-select')
+    args=parser.parse_args()
+    args.framework=repository_path(args.framework)
+    root=repository_path(args.output); root.mkdir(parents=True,exist_ok=False)
+    env=dict(os.environ,CLANG_MODULE_CACHE_PATH=str(root/'modules'))
+    if args.developer_dir is not None:
+        env['DEVELOPER_DIR']=str(args.developer_dir)
     def run(command, **kw):
         return subprocess.run([str(x) for x in command],env=env,check=True,capture_output=True,**kw)
     tool=Path(__file__).resolve().parent
