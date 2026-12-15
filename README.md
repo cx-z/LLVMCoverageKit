@@ -2,15 +2,11 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-LLVMCoverageKit is the iOS Runtime Code Coverage SDK for CodeCoverageHub, based on LLVM Source-based Code Coverage. It provides local Code Coverage Collection, persistent profiles, and explicit upload for centralized analysis.
+LLVMCoverageKit is the iOS runtime code coverage SDK for [CodeCoverageHub](https://github.com/cx-z/CodeCoverageHub), based on LLVM Source-based Code Coverage. It collects LLVM profiles during real-device and manual QA testing, persists snapshots locally, and uploads them to [CodeCoverageServer](https://github.com/cx-z/CodeCoverageServer) on explicit user action. It includes an optional UIKit diagnostics console.
 
-Designed for Real-device Testing and Manual QA Testing in internal iOS builds, it records execution outside an IDE coverage session. CodeCoverageServer owns Code Coverage Analysis and Git Diff Coverage; Web reports and GitLab Merge Request Coverage display the resulting line coverage.
+Execution can be recorded outside an IDE coverage session. The server combines registered Builds, Git changes and coverage evidence for incremental code coverage (diff coverage), Web reports and GitLab merge request line coverage. A compatible, separately obtained `coveragectl` build tool is required for end-to-end integration; it is not included in this SDK repository.
 
-**The iOS LLVM coverage collection SDK for CodeCoverageHub.**
-
-Part of [CodeCoverageHub](https://github.com/cx-z/CodeCoverageHub/blob/main/README.md), this SDK collects LLVM profiles in internal iOS test packages, persists snapshots locally, and uploads them to [CodeCoverageServer](https://github.com/cx-z/CodeCoverageServer/blob/main/README.md) on explicit user action. The server combines registered Builds and GitLab MRs to produce reports. The SDK includes an optional UIKit diagnostics console.
-
-The Swift Package, library product, Swift module, and CocoaPods Pod are all `CodeCoverageKit`. iOS 15+ is supported. Package support for macOS 12+ enables host-independent tests; host APIs and the console require UIKit / iOS.
+The Swift Package, library product, Swift module and CocoaPods Pod are all `CodeCoverageKit`. iOS 15+ is supported. Package support for macOS 12+ enables host-independent tests; host APIs and the console require UIKit / iOS.
 
 ## Relationship to Hub and the server
 
