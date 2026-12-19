@@ -49,10 +49,15 @@ struct CoverageAggregateRecord: Codable, Equatable, Sendable {
         sources == other.sources && size == other.size && sha256 == other.sha256
     }
 
-    /// Verifies the stored canonical metadata against the typed object before it can authorize a receipt.
+    /// Verifies canonical metadata and path-safe source identities before a receipt can authorize retirement.
     func validate() throws {
         let t_value = try JSONSerialization.jsonObject(with: metadata)
-        guard let t_metadata = t_value as? [String: Any],
+        guard [runID, cycleID, buildID, deviceID].allSatisfy({ UUID(uuidString: $0) != nil }),
+              size > 0, sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }),
+              sources.allSatisfy({ UUID(uuidString: $0.runID) != nil && UUID(uuidString: $0.launchID) != nil &&
+                  $0.size > 0 && $0.sha256.count == 64 && $0.sha256.allSatisfy(\.isHexDigit) &&
+                  $0.metadataSHA256.count == 64 && $0.metadataSHA256.allSatisfy(\.isHexDigit) }),
+              let t_metadata = t_value as? [String: Any],
               try CoverageCanonicalJSON.encode(t_value) == metadata,
               CoverageCanonicalJSON.sha256(metadata) == metadataSHA256,
               t_metadata["run_id"] as? String == runID, t_metadata["cycle_id"] as? String == cycleID,

@@ -91,6 +91,7 @@ final class CoverageCollector {
     private var vLastSnapshotSize: Int?
     private var vLastSnapshotDurationMilliseconds: Int?
     private var vLastError: String?
+    private var vRetirementError: String?
 
     /// 创建隔离 Collector；注入项用于协议验证，所有运行期访问仍归私有串行队列。
     init(uploadClient: CoverageUploadClient = CoverageUploadClient(),
@@ -136,7 +137,7 @@ final class CoverageCollector {
         }
     }
 
-    /// 回到前台时重新读取所有 Build 清单以恢复外部中断状态，但绝不触发上传。
+    /// 回前台只恢复当前包 Cycle 的中断状态，旧 Cycle 不补传，且本入口绝不联网。
     func restoreFromDisk(completion: ((Summary) -> Void)? = nil) {
         vQueue.async { [weak self] in
             guard let self else { return }
@@ -428,7 +429,7 @@ final class CoverageCollector {
         if let t_progress = batch.progress { p_deliverOnMain(p_makeSummary(), completion: t_progress) }
     }
 
-    /// 队列内初始化身份并恢复经校验的记录，保留当前在途上传的所有权。
+    /// 队列内只恢复当前包 Cycle；没有包身份时不接管磁盘旧数据，空闲恢复入口才收尾。
     private func p_prepareIfNeeded(reloadRecords: Bool) throws {
         if vStore == nil {
             vStore = try CoverageSnapshotStore()
@@ -447,13 +448,30 @@ final class CoverageCollector {
                 vMetadataError = error.localizedDescription
             }
         }
+        guard let t_metadata = vMetadata else { return }
         if reloadRecords || vRecords.isEmpty {
             vValidatedRunIDs = []
-            let t_records = try t_store.loadRecords(preservingUploading: Set([vActiveRunID].compactMap { $0 }))
+            let t_records = try t_store.loadRecords(cycleID: t_metadata.cycleID, preservingUploading: Set([vActiveRunID].compactMap { $0 }))
             vRecords = Dictionary(uniqueKeysWithValues: t_records.map { ($0.runID, $0) })
-            vValidatedRunIDs = Set(t_records.map(\.runID))
-            vDeliveredSourceIDs = t_store.deliveredSourceIDs(records: t_records)
+            vDeliveredSourceIDs = t_store.deliveredSourceIDs(records: t_records, cycleID: t_metadata.cycleID)
+            vValidatedRunIDs = Set(t_records.filter { $0.uploadStatus != .uploaded && !vDeliveredSourceIDs.contains($0.runID) }.map(\.runID))
             vRejectedAggregates = t_store.rejectedAggregates(records: t_records)
+            if reloadRecords { p_retireIfIdle() }
+        }
+    }
+
+    /// Collector 空闲时只回收当前 Cycle 的已完成材料；维护错误不回退送达，也不接管旧 Cycle。
+    private func p_retireIfIdle() {
+        guard !vIsUploading, vBatch == nil, vActiveRunID == nil, let t_store = vStore, let t_metadata = vMetadata else { return }
+        do {
+            let t_result = try t_store.retireCompletedData(cycleID: t_metadata.cycleID)
+            vRecords = Dictionary(uniqueKeysWithValues: t_result.records.map { ($0.runID, $0) })
+            vValidatedRunIDs.formIntersection(Set(vRecords.keys))
+            vDeliveredSourceIDs = t_store.deliveredSourceIDs(records: t_result.records, cycleID: t_metadata.cycleID)
+            vRejectedAggregates = t_store.rejectedAggregates(records: t_result.records)
+            vRetirementError = t_result.error.map { "已确认送达的数据仍有本地清理未完成：\($0.localizedDescription)" }
+        } catch {
+            vRetirementError = "本地数据清理未完成：\(error.localizedDescription)"
         }
     }
 
@@ -499,7 +517,7 @@ final class CoverageCollector {
         vRecords[record.runID] = record
     }
 
-    /// 完成冻结批次，区分实际上传对象与合并送达来源，并回传各自正确的请求体统计。
+    /// 释放整个冻结批次后清理；本次结果保留实际接收统计，摘要反映清理后的本地材料。
     private func p_finishUpload(
         snapshot: (record: CoverageSnapshotRecord, duration: Int),
         uploadedRunIDs: [String],
@@ -509,22 +527,24 @@ final class CoverageCollector {
     ) {
         vIsUploading = false
         vActiveRunID = nil
-        vLastMergeDetail = ((vBatch?.statistics ?? []).map(\.description) + (vBatch?.fallbackReasons ?? [])).joined(separator: "\n")
+        let t_batch = vBatch
+        vBatch = nil
+        vLastMergeDetail = ((t_batch?.statistics ?? []).map(\.description) + (t_batch?.fallbackReasons ?? [])).joined(separator: "\n")
+        p_retireIfIdle()
         let t_report = UploadReport(
             snapshotRunID: snapshot.record.runID,
             snapshotSize: snapshot.record.size,
             snapshotSHA256: snapshot.record.sha256,
             snapshotDurationMilliseconds: snapshot.duration,
             snapshotUpload: vSnapshotUpload,
-            mergedSourceCount: vBatch?.deliveredSources ?? 0,
-            mergeStatistics: vBatch?.statistics ?? [],
-            fallbackReasons: vBatch?.fallbackReasons ?? [],
+            mergedSourceCount: t_batch?.deliveredSources ?? 0,
+            mergeStatistics: t_batch?.statistics ?? [],
+            fallbackReasons: t_batch?.fallbackReasons ?? [],
             uploadedRunIDs: uploadedRunIDs,
             failedRunIDs: failedRunIDs,
             stoppedForAuthentication: stoppedForAuthentication,
             summary: p_makeSummary()
         )
-        vBatch = nil
         vSnapshotUpload = nil
         p_deliverOnMain(.success(t_report), completion: completion)
     }
@@ -548,7 +568,7 @@ final class CoverageCollector {
                            protectedRunIDs: Set([vActiveRunID].compactMap { $0 }), deliveredRunIDs: vDeliveredSourceIDs)
     }
 
-    /// 按有效代表展示待传/失败数量，只有实际确认的记录计入 uploaded。
+    /// 展示当前仍保留的本地记录；维护错误独立于上传错误，已退役记录不充当永久历史。
     private func p_makeSummary() -> Summary {
         let t_plan = p_makeUploadPlan()
         let t_records = t_plan.records
@@ -566,7 +586,7 @@ final class CoverageCollector {
             currentCycleID: vMetadata?.cycleID,
             currentBuildID: vMetadata?.buildID,
             metadataError: vMetadataError,
-            lastError: vLastError ?? t_records.last(where: { $0.lastError != nil })?.lastError,
+            lastError: vLastError ?? vRetirementError ?? t_records.last(where: { $0.lastError != nil })?.lastError,
             coalescedCount: t_plan.suppressedRunIDs.count,
             deliveredSourceCount: vDeliveredSourceIDs.count,
             isPreparing: vBatch?.isPreparing ?? false,

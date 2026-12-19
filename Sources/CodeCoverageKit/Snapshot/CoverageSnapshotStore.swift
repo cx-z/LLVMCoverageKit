@@ -1,5 +1,6 @@
 #if CODE_COVERAGE_KIT_ENABLED
 import CryptoKit
+import Darwin
 import Foundation
 
 final class CoverageSnapshotStore {
@@ -38,6 +39,12 @@ final class CoverageSnapshotStore {
         }
     }
 
+    private struct StoredCycle: Decodable {
+        let cycleID: String
+
+        enum CodingKeys: String, CodingKey { case cycleID = "cycle_id" }
+    }
+
     let durability: CoverageDurableFile
     private let vFileManager: FileManager
     let rootURL: URL
@@ -45,22 +52,24 @@ final class CoverageSnapshotStore {
     private let vEncoder: JSONEncoder
     private let vDecoder = JSONDecoder()
 
-    /// 创建仅供 Collector 串行队列持有的快照存储，并固定 Application Support 根目录。
+    /// 固定 Collector 独占根目录；只规范化可信外层 anchor，保留 SDK 内部软链接供拒绝检查。
     init(fileManager: FileManager = .default, rootURL: URL? = nil, durability: CoverageDurableFile = CoverageDurableFile()) throws {
         self.durability = durability
         vFileManager = fileManager
         if let rootURL {
-            self.rootURL = rootURL
             var t_anchor = rootURL.deletingLastPathComponent()
             while !fileManager.fileExists(atPath: t_anchor.path) { t_anchor.deleteLastPathComponent() }
-            durabilityRootURL = t_anchor
+            durabilityRootURL = try Self.p_canonicalAnchor(t_anchor)
+            self.rootURL = URL(fileURLWithPath: durabilityRootURL.path + rootURL.path.dropFirst(t_anchor.path.count), isDirectory: true)
         } else {
             guard let t_applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
                 throw StoreError.applicationSupportUnavailable
             }
-            self.rootURL = Self.rootURL(applicationSupportURL: t_applicationSupport)
             // The OS-owned Library is the stable anchor; Application Support and all SDK descendants may be newly created.
-            durabilityRootURL = t_applicationSupport.deletingLastPathComponent()
+            let t_anchor = t_applicationSupport.deletingLastPathComponent()
+            durabilityRootURL = try Self.p_canonicalAnchor(t_anchor)
+            let t_support = URL(fileURLWithPath: durabilityRootURL.path + t_applicationSupport.path.dropFirst(t_anchor.path.count), isDirectory: true)
+            self.rootURL = Self.rootURL(applicationSupportURL: t_support)
         }
         vEncoder = JSONEncoder()
         vEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -71,6 +80,13 @@ final class CoverageSnapshotStore {
     /// 返回 SDK 在 Application Support 下独占使用的中性存储根目录。
     static func rootURL(applicationSupportURL: URL) -> URL {
         applicationSupportURL.appendingPathComponent(directoryName, isDirectory: true)
+    }
+
+    /// Canonicalizes only the trusted existing container anchor, independent of Foundation's missing-file aliases.
+    private static func p_canonicalAnchor(_ url: URL) throws -> URL {
+        guard let t_path = realpath(url.path, nil) else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { free(t_path) }
+        return URL(fileURLWithPath: String(cString: t_path), isDirectory: true)
     }
 
     /// 读取或首次耐久提交匿名 device_id；恢复时重新同步其目录链，不凭文件可读就宣告提交完成。
@@ -140,8 +156,20 @@ final class CoverageSnapshotStore {
         try p_writeAtomically(try vEncoder.encode(record), to: t_manifestURL)
     }
 
-    /// 恢复固定路径且 Run 唯一的清单；拒绝歧义身份，仅将非本进程在途 uploading 退回 pending。
-    func loadRecords(preservingUploading runIDs: Set<String> = []) throws -> [CoverageSnapshotRecord] {
+    /// 只恢复指定 Cycle 的完成依据和未确认 payload；其他 Cycle 保持原样，不参与补传。
+    func loadRecords(cycleID: String? = nil, preservingUploading runIDs: Set<String> = []) throws -> [CoverageSnapshotRecord] {
+        let t_records = try loadManifests(cycleID: cycleID, preservingUploading: runIDs)
+        let t_delivered = deliveredSourceIDs(records: t_records, cycleID: cycleID)
+        for t_record in t_records where t_record.uploadStatus != .uploaded && !t_delivered.contains(t_record.runID) {
+            try validateProfile(record: t_record)
+            try durability.synchronizeExisting(profileURL(record: t_record), syncThrough: durabilityRootURL)
+        }
+        return t_records
+    }
+
+    /// Collector 队列先按 Cycle 头筛选，再恢复当前状态；不重写、同步或验证其他 Cycle 的 payload。
+    func loadManifests(cycleID: String? = nil, preservingUploading runIDs: Set<String> = []) throws -> [CoverageSnapshotRecord] {
+        try validateOwnedPath(rootURL.appendingPathComponent("snapshots"), directory: true)
         let t_buildDirectories = try vFileManager.contentsOfDirectory(
             at: p_snapshotsRootURL(),
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -150,6 +178,7 @@ final class CoverageSnapshotStore {
         var t_records: [CoverageSnapshotRecord] = []
         var t_seenRunIDs = Set<String>()
         for t_directory in t_buildDirectories {
+            try validateOwnedPath(t_directory, directory: true)
             let t_values = try t_directory.resourceValues(forKeys: [.isDirectoryKey])
             guard t_values.isDirectory == true else { continue }
             let t_manifestURLs = try vFileManager.contentsOfDirectory(
@@ -158,7 +187,11 @@ final class CoverageSnapshotStore {
                 options: [.skipsHiddenFiles]
             ).filter { $0.pathExtension == "json" }
             for t_manifestURL in t_manifestURLs {
-                var t_record = try vDecoder.decode(CoverageSnapshotRecord.self, from: Data(contentsOf: t_manifestURL))
+                try validateOwnedPath(t_manifestURL)
+                let t_data = try Data(contentsOf: t_manifestURL)
+                guard try belongsToCycle(t_data, cycleID: cycleID) else { continue }
+                var t_record = try vDecoder.decode(CoverageSnapshotRecord.self, from: t_data)
+                try validateRecordIdentity(t_record)
                 guard t_manifestURL.lastPathComponent == t_record.runID + ".json",
                       t_directory.lastPathComponent == t_record.buildID,
                       t_record.profileRelativePath == "snapshots/\(t_record.buildID)/\(t_record.runID).profraw",
@@ -168,8 +201,6 @@ final class CoverageSnapshotStore {
                     t_record.lastError = "上次上传流程被进程退出中断，已恢复为待上传。"
                     try update(record: t_record)
                 }
-                try validateProfile(record: t_record)
-                try durability.synchronizeExisting(profileURL(record: t_record), syncThrough: durabilityRootURL)
                 try durability.synchronizeExisting(t_manifestURL, syncThrough: durabilityRootURL)
                 t_records.append(t_record)
             }
@@ -177,14 +208,20 @@ final class CoverageSnapshotStore {
         return t_records.sorted { $0.capturedAt < $1.capturedAt }
     }
 
-    /// 解析并校验记录引用的 profile 路径，阻止绝对路径或目录穿越离开模块根目录。
+    /// 只读取 raw 清单路由所需的 cycle_id；nil 供隔离 Store 检查，客户端始终提供当前包 Cycle。
+    func belongsToCycle(_ data: Data, cycleID: String?) throws -> Bool {
+        guard let cycleID else { return true }
+        return try vDecoder.decode(StoredCycle.self, from: data).cycleID == cycleID
+    }
+
+    /// 解析固定根下的相对路径；避免 Foundation 根据文件是否存在改写 /private 路径别名。
     func profileURL(record: CoverageSnapshotRecord) throws -> URL {
         guard !record.profileRelativePath.hasPrefix("/"),
               !record.profileRelativePath.split(separator: "/").contains("..") else {
             throw StoreError.invalidRelativePath
         }
-        let t_url = rootURL.appendingPathComponent(record.profileRelativePath).standardizedFileURL
-        let t_rootPath = rootURL.standardizedFileURL.path + "/"
+        let t_url = rootURL.appendingPathComponent(record.profileRelativePath)
+        let t_rootPath = rootURL.path + "/"
         guard t_url.path.hasPrefix(t_rootPath) else {
             throw StoreError.invalidRelativePath
         }

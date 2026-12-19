@@ -33,7 +33,7 @@ The host depends only on the SDK; the server and extension run independently. Th
 
 1. Deploy a compatible service using the [server guide](https://github.com/cx-z/CodeCoverageServer/blob/main/README.md), register the application project, and submit an MR in Web to obtain a `cycle_id`.
 2. Prepare host-supported Xcode, an internal Coverage Debug configuration, and compatible `coveragectl` tooling. This repository does not include that build tool. If your selected version lacks public acquisition instructions, clarify availability through [this repository's Issues](https://github.com/cx-z/LLVMCoverageKit/issues) before continuing.
-3. Confirm server support for the SDK upload formats. Version 0.1.5 requires gzip Runs, indexed aggregate objects, and strict canonical metadata echoes. Update the compatible server before distributing SDK test packages.
+3. Confirm server support for the SDK upload formats. Version 0.1.6 requires gzip Runs, indexed aggregate objects, and strict canonical metadata echoes. Update the compatible server before distributing SDK test packages.
 
 One service can receive iOS and Android data, but LLVM profiles enter only the matching LLVM pipeline. Reachability alone does not prove project, Build, or analysis dependency readiness.
 

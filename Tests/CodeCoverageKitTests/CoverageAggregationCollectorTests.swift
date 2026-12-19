@@ -22,8 +22,8 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         func values() -> [(String, Int)] { lock.lock(); defer { lock.unlock() }; return attempts }
     }
 
-    /// A committed aggregate receipt completes sources while all original manifests remain pending; disabling keeps that fact.
-    func testConfirmedSourcesAreNotDirectUploadsAndDisablePreservesReceipt() async throws {
+    /// A completed aggregate retires its exact sources; disabling merge cannot reactivate those Runs.
+    func testConfirmedSourcesRetireWithoutBecomingDirectUploads() async throws {
         let t_root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: t_root) }
         let t_capture = Capture(), t_host = "192.168.1.101"
@@ -38,19 +38,19 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         XCTAssertNil(t_first.snapshotUpload)
         let t_store = try CoverageSnapshotStore(rootURL: t_root)
         let t_raw = try t_store.loadRecords()
-        XCTAssertEqual(t_raw.count, 3)
-        XCTAssertTrue(t_raw.allSatisfy { $0.uploadStatus == .pending })
-        XCTAssertEqual(t_store.deliveredSourceIDs(records: t_raw).count, 3)
+        XCTAssertTrue(t_raw.isEmpty)
+        XCTAssertTrue(t_store.deliveredSourceIDs(records: t_raw).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: t_root.appendingPathComponent("aggregates/\(CoverageTestFixtures.buildID)").path))
         t_collector.setCrossLaunchMergeEnabled(false)
         let t_next = try await p_upload(t_collector, host: t_host)
         XCTAssertEqual(t_next.uploadedRunIDs, [t_next.snapshotRunID])
         XCTAssertEqual(t_next.mergedSourceCount, 0)
         XCTAssertTrue(t_next.summary.mergeDetail?.isEmpty ?? true)
-        XCTAssertEqual(t_next.summary.deliveredSourceCount, 3)
+        XCTAssertEqual(t_next.summary.deliveredSourceCount, 0)
         XCTAssertEqual(t_next.summary.pendingCount, 0)
     }
 
-    /// Lost responses retry one encoded object, then a later user action may combine its unconfirmed originals with new data.
+    /// Lost responses retain fixed retries; later confirmation retires the new object, old failed object and exact originals.
     func testFixedRetriesAndNextBatchRecombinesOriginals() async throws {
         let t_root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: t_root) }
@@ -75,11 +75,11 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         XCTAssertNotEqual(t_next.uploadedRunIDs.first, t_first.failedRunIDs.first)
         XCTAssertEqual(t_next.mergedSourceCount, 4)
         let t_raw = try CoverageSnapshotStore(rootURL: t_root).loadRecords()
-        XCTAssertEqual(t_raw.count, 4)
-        XCTAssertTrue(t_raw.allSatisfy { $0.uploadStatus == .pending })
+        XCTAssertTrue(t_raw.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: t_root.appendingPathComponent("aggregates/\(CoverageTestFixtures.buildID)").path))
     }
 
-    /// Permanent rejection survives restore but never blacklists original sources from a later changed-source aggregate.
+    /// Permanent rejection survives restore until later exact source delivery also permits retiring the rejected object.
     func testPermanentRejectionAllowsNewSourcesAfterRestore() async throws {
         for t_status in [409, 422, 202] {
             let t_root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -118,12 +118,13 @@ final class CoverageAggregationCollectorTests: XCTestCase {
             XCTAssertEqual(t_next.summary.pendingCount, 0)
             XCTAssertEqual(t_next.summary.failedCount, 0)
             XCTAssertFalse(t_next.summary.mergeDetail?.contains("永久拒绝") ?? false)
-            XCTAssertTrue(try t_store.loadRecords().allSatisfy { $0.uploadStatus == .pending })
-            XCTAssertEqual(t_store.deliveredSourceIDs(records: try t_store.loadRecords()).count, 4)
+            XCTAssertTrue(try t_store.loadRecords().isEmpty)
+            XCTAssertTrue(t_store.deliveredSourceIDs(records: []).isEmpty)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: try t_store.aggregateDirectory(t_rejected).path))
         }
     }
 
-    /// Skips an unchanged rejected group while later raw inputs upload; disabling still sends its unconfirmed originals.
+    /// Skips an unchanged rejection; later direct delivery retires it without changing fixed rejection semantics.
     func testUnchangedRejectedGroupIsSkippedWhileLaterRawUploads() async throws {
         let t_root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: t_root) }
@@ -153,7 +154,7 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         let t_raw = try await p_upload(t_collector, host: t_host)
         XCTAssertEqual(t_raw.uploadedRunIDs.count, 3)
         XCTAssertEqual(t_raw.mergedSourceCount, 0)
-        XCTAssertTrue(try t_store.loadRecords().allSatisfy { $0.uploadStatus == .uploaded })
+        XCTAssertTrue(try t_store.loadRecords().isEmpty)
         let t_restored = try p_collector(root: t_root, capture: t_capture, seedSources: false)
         let t_summary = await withCheckedContinuation { continuation in t_restored.restoreFromDisk { continuation.resume(returning: $0) } }
         XCTAssertEqual(t_summary.pendingCount, 0)
@@ -198,26 +199,23 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         XCTAssertEqual(t_capture.values().count, 2)
         XCTAssertFalse(t_capture.values().contains { $0.0 == t_rejected.runID })
         let t_objects = FileManager.default.enumerator(at: t_root.appendingPathComponent("aggregates"), includingPropertiesForKeys: nil)!.allObjects as! [URL]
-        let t_accepted = try t_objects.filter { $0.lastPathComponent == "object.json" && $0.deletingLastPathComponent().lastPathComponent != t_rejected.runID }
-            .map { try JSONDecoder().decode(CoverageAggregateRecord.self, from: Data(contentsOf: $0)) }
-        XCTAssertEqual(Set(t_accepted.map(\.buildID)), [CoverageTestFixtures.buildID, t_otherBuild])
-        XCTAssertTrue(t_accepted.allSatisfy { $0.sources.count == 2 })
+        XCTAssertEqual(t_objects.filter { $0.lastPathComponent == "object.json" }.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: t_root.appendingPathComponent("snapshots/\(t_otherBuild)").path))
         let t_after = try t_store.loadRecords()
-        let t_delivered = t_store.deliveredSourceIDs(records: t_after)
-        XCTAssertEqual(t_delivered.count, 4)
-        XCTAssertTrue(t_delivered.isDisjoint(with: t_rejectedSources.map(\.runID)))
+        XCTAssertEqual(Set(t_after.map(\.runID)), Set(t_rejectedSources.map(\.runID)))
+        XCTAssertTrue(t_store.deliveredSourceIDs(records: t_after).isEmpty)
         XCTAssertTrue(t_after.allSatisfy { $0.uploadStatus == .pending })
         let t_restored = try p_collector(root: t_root, capture: t_capture, seedSources: false, maxSources: 32)
         let t_next = try await p_upload(t_restored, host: t_host)
         XCTAssertEqual(t_next.failedRunIDs, [t_rejected.runID])
         XCTAssertEqual(t_next.uploadedRunIDs, [t_next.snapshotRunID])
         XCTAssertEqual(t_next.summary.pendingCount, 32)
-        XCTAssertEqual(t_next.summary.deliveredSourceCount, 4)
+        XCTAssertEqual(t_next.summary.deliveredSourceCount, 0)
         XCTAssertEqual(t_capture.values().count, 3)
         XCTAssertEqual(t_store.rejectedAggregates(records: try t_store.loadRecords()).count, 1)
     }
 
-    /// Disabling after an uncertain aggregate response permits direct gzip of every unconfirmed original, without deleting it.
+    /// Disabling after response loss sends each original via gzip, then retires only after strict direct confirmation.
     func testDisableAfterResponseLossRestoresRawGzip() async throws {
         let t_root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: t_root) }
@@ -237,7 +235,7 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         let t_next = try await p_upload(t_collector, host: t_host)
         XCTAssertEqual(t_next.uploadedRunIDs.count, 4)
         XCTAssertEqual(t_next.mergedSourceCount, 0)
-        XCTAssertTrue(try CoverageSnapshotStore(rootURL: t_root).loadRecords().allSatisfy { $0.uploadStatus == .uploaded })
+        XCTAssertTrue(try CoverageSnapshotStore(rootURL: t_root).loadRecords().isEmpty)
     }
 
     /// Complete gzip savings decide adoption; reducing request count alone cannot publish or upload an aggregate.
@@ -255,7 +253,7 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: t_root.appendingPathComponent("aggregates").path))
     }
 
-    /// Durable object/attempt publication belongs to the preparation budget; no indexed request starts after that cost overruns.
+    /// Publication cost can force raw fallback; completed raw sources then retire the unused aggregate as well.
     func testDurablePublicationCostCanForceRawFallbackBeforeFirstSend() async throws {
         let t_root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: t_root) }
@@ -273,7 +271,7 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         XCTAssertEqual(t_report.mergedSourceCount, 0)
         XCTAssertTrue(t_report.mergeStatistics.isEmpty)
         XCTAssertTrue(t_report.fallbackReasons.contains { $0.contains("耐久提交") })
-        XCTAssertTrue(try CoverageSnapshotStore(rootURL: t_root).loadRecords().allSatisfy { $0.uploadStatus == .uploaded })
+        XCTAssertTrue(try CoverageSnapshotStore(rootURL: t_root).loadRecords().isEmpty)
     }
 
     /// Preparation leaves the Collector queue responsive, freezes inputs and rejects a second action before it can capture.
@@ -298,6 +296,9 @@ final class CoverageAggregationCollectorTests: XCTestCase {
         let t_summary = await withCheckedContinuation { t_continuation in t_collector.restoreFromDisk { t_continuation.resume(returning: $0) } }
         XCTAssertTrue(t_summary.isPreparing)
         XCTAssertTrue(t_summary.isUploading)
+        let t_frozen = try CoverageSnapshotStore(rootURL: t_root).loadRecords()
+        XCTAssertEqual(t_frozen.count, 4)
+        for t_record in t_frozen { XCTAssertTrue(FileManager.default.fileExists(atPath: try CoverageSnapshotStore(rootURL: t_root).profileURL(record: t_record).path)) }
         t_gate.signal()
         let t_report = try await t_task.value
         XCTAssertEqual(t_report.mergedSourceCount, 3)

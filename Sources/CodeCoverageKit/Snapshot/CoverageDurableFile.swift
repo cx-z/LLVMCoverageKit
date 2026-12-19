@@ -8,10 +8,23 @@ final class CoverageDurableFile {
         case beforeWrite, afterWrite, beforeFileSync, afterFileSync, beforeRename, afterRename
         case beforeDirectorySync, afterDirectorySync, beforeFlush, afterFlush
     }
+    enum RemovalBoundary: CaseIterable {
+        case beforeRemove, afterRemove, beforeDirectorySync, afterDirectorySync, beforeFlush, afterFlush
+    }
     private let vFault: (Boundary) throws -> Void
+    private let vRemovalFault: (RemovalBoundary, URL) throws -> Void
 
-    /// Installs optional boundary fault injection; no global filesystem hooks or shared mutable state are used.
-    init(fault: @escaping (Boundary) throws -> Void = { _ in }) { vFault = fault }
+    /// Preserves the existing write-fault initializer without ambiguous trailing-closure matching.
+    convenience init(fault: @escaping (Boundary) throws -> Void = { _ in }) {
+        self.init(removalFault: { _, _ in }, fault: fault)
+    }
+
+    /// Installs Collector-confined deletion and write fault injection without global filesystem hooks.
+    init(removalFault: @escaping (RemovalBoundary, URL) throws -> Void,
+         fault: @escaping (Boundary) throws -> Void = { _ in }) {
+        vFault = fault
+        vRemovalFault = removalFault
+    }
 
     /// Creates each missing directory and syncs its own and its parent's namespace before later file publication.
     func createDirectory(_ url: URL) throws {
@@ -62,6 +75,46 @@ final class CoverageDurableFile {
         defer { close(t_fd) }
         try p_syncDirectoryChain(url.deletingLastPathComponent(), through: anchor ?? url.deletingLastPathComponent())
         try p_flush(t_fd)
+    }
+
+    /// Unlinks one Store-validated regular file; holds its descriptor through namespace sync and storage flush.
+    func removeFile(_ url: URL, syncThrough anchor: URL) throws {
+        let t_fd = open(url.path, O_RDWR | O_NOFOLLOW)
+        if t_fd < 0 && errno != ENOENT { throw p_error() }
+        defer { if t_fd >= 0 { close(t_fd) } }
+        if t_fd >= 0 {
+            var t_stat = stat()
+            guard fstat(t_fd, &t_stat) == 0, t_stat.st_mode & S_IFMT == S_IFREG else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL))
+            }
+        }
+        try vRemovalFault(.beforeRemove, url)
+        if unlink(url.path) != 0 && errno != ENOENT { throw p_error() }
+        try vRemovalFault(.afterRemove, url)
+        try vRemovalFault(.beforeDirectorySync, url)
+        try synchronizeRemovalParent(url, syncThrough: anchor)
+        try vRemovalFault(.afterDirectorySync, url)
+        try vRemovalFault(.beforeFlush, url)
+        if t_fd >= 0 { try p_flush(t_fd) }
+        try vRemovalFault(.afterFlush, url)
+    }
+
+    /// Re-syncs the nearest surviving parent even when an earlier interrupted pass already removed the target.
+    func synchronizeRemovalParent(_ url: URL, syncThrough anchor: URL) throws {
+        var t_parent = url.deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: t_parent.path) && t_parent != anchor {
+            t_parent.deleteLastPathComponent()
+        }
+        try p_syncDirectoryChain(t_parent, through: anchor)
+    }
+
+    /// Removes only an empty owned directory; unknown or retained children never trigger recursive deletion.
+    func removeEmptyDirectory(_ url: URL, syncThrough anchor: URL) throws {
+        if rmdir(url.path) != 0 {
+            if errno == ENOTEMPTY || errno == EEXIST { return }
+            if errno != ENOENT { throw p_error() }
+        }
+        try synchronizeRemovalParent(url, syncThrough: anchor)
     }
 
     /// Propagates both filesystem-sync and Darwin full-storage-flush failures; unsupported flush never counts as success.

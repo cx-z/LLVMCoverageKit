@@ -1,6 +1,8 @@
 {
   "bridge_sha256": "53706f3721b5ac3d63b538514cef291dab9907cb9c928b4379bb6f89d5f4a36b",
   "build_script_sha256": "54801a13b5cbca31703667f02fc75be0a7d533ea8c291cf5a5b4e414c29f589d",
+  "build_script_source": "BuildSources/build.py.txt",
+  "build_script_source_revision": "0ce6c15316299cd3b94679a2e61d81d42ea09742",
   "files": {
     "CCKProfileMerge.xcframework/Info.plist": "cb4a8428c785e332184992f44e58d26663fa3f8f1d25fca0e6cf7b283db0cc5c",
     "CCKProfileMerge.xcframework/ios-arm64/Headers/CCKProfileMerge.h": "ae68b59c591519d13a7de58c03247922ac7e4fd1d485017c9ca9a85221096da2",
@@ -14,7 +16,12 @@
     "CCKProfileMerge.xcframework/macos-arm64_x86_64/libCCKProfileMerge.a": "621c8de419f3c77017cfcd6eb49bbb967883a53ec6b1df78f3c1454756761fdc",
     "LLVM-LICENSE.txt": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
     "NOTICE.txt": "0754b8157165c440bb8e5ffb36028ecd394aba00071a8f64735d5c86cd4286ac",
-    "README.md": "3f7e4af642c69dfe235ad3e8c6275fc8c2d0b663a0c5a5781998d2444205a5b7"
+    "README.md": "42ccd7c6f5df877b9a5da6d2a318fca5fb91cd429c35fd01ac6cd72caffe6610"
   },
-  "llvm_version": "20.1.8"
+  "llvm_version": "20.1.8",
+  "maintenance_tools": {
+    "Tools/ProfileMerge/build.py": "aecaac4af19ceb975f76b94555bb1fa225c06cf9ba1ac2e8758dd5c3681c6c9e",
+    "Tools/ProfileMerge/paths.py": "034531f4d8cd8d8e102f9d42b633f2d63e0e26a1c9c70066a100f71d272966a3"
+  },
+  "schema_version": 1
 }

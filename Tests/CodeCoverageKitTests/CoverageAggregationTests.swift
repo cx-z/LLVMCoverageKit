@@ -104,7 +104,7 @@ final class CoverageAggregationTests: XCTestCase {
         }
     }
 
-    /// A strict durable receipt completes exact representatives and their older same-launch snapshots, without changing raw statuses.
+    /// A self-contained receipt completes exact sources, including retired ones, without changing surviving raw statuses.
     func testReceiptRecoveryAndDisabledPlan() throws {
         let (t_root, t_store, t_records) = try p_sources()
         defer { try? FileManager.default.removeItem(at: t_root) }
@@ -122,11 +122,11 @@ final class CoverageAggregationTests: XCTestCase {
         XCTAssertEqual(t_delivered, Set(t_records.map(\.runID)))
         let t_plan = CoverageUploadPlan(records: t_raw, validRunIDs: Set(t_raw.map(\.runID)), deliveredRunIDs: t_delivered)
         XCTAssertTrue(t_plan.records.isEmpty) // Receipt-derived obligations still apply with cross-launch preparation disabled.
-        XCTAssertTrue(t_restored.deliveredSourceIDs(records: Array(t_raw.prefix(1))).isEmpty)
+        XCTAssertEqual(t_restored.deliveredSourceIDs(records: Array(t_raw.prefix(1))), Set(t_records.map(\.runID)))
         XCTAssertTrue(t_restored.deliveredSourceIDs(records: t_raw + t_raw).isEmpty)
         var t_changed = t_raw
         t_changed[0].captureSequence = 2
-        XCTAssertTrue(t_restored.deliveredSourceIDs(records: t_changed).isEmpty)
+        XCTAssertEqual(t_restored.deliveredSourceIDs(records: t_changed), Set(t_raw.dropFirst().map(\.runID)))
 
         try Data("corrupt receipt".utf8).write(to: t_root.appendingPathComponent("receipts/\(t_aggregate.runID).json"))
         XCTAssertTrue(t_restored.deliveredSourceIDs(records: t_raw).isEmpty)

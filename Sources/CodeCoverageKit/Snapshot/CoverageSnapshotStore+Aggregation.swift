@@ -46,14 +46,17 @@ extension CoverageSnapshotStore {
         try durability.write(JSONEncoder().encode(receipt), to: t_url, syncThrough: durabilityRootURL)
     }
 
-    /// Restores rejected fixed combinations, retaining sources for later changed-input or changed-content groups.
+    /// Restores rejections only in the restored records' Builds; ignored-Cycle objects never affect active retry decisions.
     func rejectedAggregates(records: [CoverageSnapshotRecord]) -> [CoverageAggregateRecord] {
         guard Set(records.map(\.runID)).count == records.count else { return [] }
         let t_records = Dictionary(uniqueKeysWithValues: records.map { ($0.runID, $0) })
+        let t_buildIDs = Set(records.map(\.buildID))
+        guard !t_buildIDs.isEmpty else { return [] }
         let t_root = rootURL.appendingPathComponent("aggregates")
         guard let t_enumerator = FileManager.default.enumerator(at: t_root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return [] }
         var t_rejected: [CoverageAggregateRecord] = []
         for case let t_url as URL in t_enumerator where t_url.lastPathComponent == "object.json" {
+            guard t_buildIDs.contains(t_url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent) else { continue }
             guard let t_data = try? Data(contentsOf: t_url),
                   let t_object = try? JSONDecoder().decode(CoverageAggregateRecord.self, from: t_data),
                   t_object.permanentError != nil, (try? t_object.validate()) != nil,
@@ -68,37 +71,38 @@ extension CoverageSnapshotStore {
         return t_rejected
     }
 
-    /// Validates complete receipts against fixed aggregate artifacts and every still-preserved original source identity.
-    func deliveredSourceIDs(records: [CoverageSnapshotRecord]) -> Set<String> {
+    /// Restores exact delivery only from the selected Cycle's receipts, allowing already-retired source files to be absent.
+    func deliveredSourceIDs(records: [CoverageSnapshotRecord], cycleID: String? = nil) -> Set<String> {
         guard Set(records.map(\.runID)).count == records.count else { return [] }
         let t_records = Dictionary(uniqueKeysWithValues: records.map { ($0.runID, $0) })
-        let t_directory = rootURL.appendingPathComponent("receipts")
-        let t_urls = (try? FileManager.default.contentsOfDirectory(at: t_directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         var t_delivered = Set<String>()
-        for t_url in t_urls where t_url.pathExtension == "json" {
-            do {
-                let t_receipt = try JSONDecoder().decode(CoverageAggregateReceipt.self, from: Data(contentsOf: t_url))
-                try t_receipt.validate()
-                let t_aggregate = t_receipt.aggregate
-                guard t_url.lastPathComponent == t_aggregate.runID + ".json" else { continue }
-                let t_root = try aggregateDirectory(t_aggregate)
-                let t_stored = try JSONDecoder().decode(CoverageAggregateRecord.self, from: Data(contentsOf: t_root.appendingPathComponent("object.json")))
-                guard t_stored == t_aggregate else { continue }
-                let t_payloadURL = t_root.appendingPathComponent("payload.profdata")
-                let t_payload = try Data(contentsOf: t_payloadURL)
-                guard t_payload.count == t_aggregate.size, CoverageCanonicalJSON.sha256(t_payload) == t_aggregate.sha256,
-                      try t_aggregate.sources.allSatisfy({ t_source in
-                          guard let t_record = t_records[t_source.runID], t_record.cycleID == t_aggregate.cycleID,
-                                t_record.buildID == t_aggregate.buildID, t_record.deviceID == t_aggregate.deviceID else { return false }
-                          return try CoverageAggregationSource(record: t_record) == t_source
-                      }) else { continue }
-                try durability.synchronizeExisting(t_payloadURL, syncThrough: durabilityRootURL)
-                try durability.synchronizeExisting(t_root.appendingPathComponent("object.json"), syncThrough: durabilityRootURL)
-                try durability.synchronizeExisting(t_url, syncThrough: durabilityRootURL)
-                t_delivered.formUnion(t_aggregate.sources.map(\.runID))
-            } catch { continue } // Unproven receipt means conservative retransmission, never guessed delivery.
+        for t_receipt in validReceipts(cycleID: cycleID) {
+            for t_source in t_receipt.aggregate.sources {
+                if let t_record = t_records[t_source.runID], !matches(t_record, source: t_source, aggregate: t_receipt.aggregate) { continue }
+                t_delivered.insert(t_source.runID)
+            }
         }
         return t_delivered
+    }
+
+    /// Revalidates and syncs selected-Cycle receipts; other Cycles never acquire active delivery or cleanup duties.
+    func validReceipts(cycleID: String? = nil) -> [CoverageAggregateReceipt] {
+        let t_directory = rootURL.appendingPathComponent("receipts")
+        guard (try? validateOwnedPath(t_directory, directory: true)) != nil else { return [] }
+        let t_urls = (try? FileManager.default.contentsOfDirectory(at: t_directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        var t_receipts: [CoverageAggregateReceipt] = []
+        for t_url in t_urls where t_url.pathExtension == "json" {
+            do {
+                try validateOwnedPath(t_url)
+                let t_receipt = try JSONDecoder().decode(CoverageAggregateReceipt.self, from: Data(contentsOf: t_url))
+                if let cycleID, t_receipt.aggregate.cycleID != cycleID { continue }
+                try t_receipt.validate()
+                guard t_url.lastPathComponent == t_receipt.aggregate.runID + ".json" else { continue }
+                try durability.synchronizeExisting(t_url, syncThrough: durabilityRootURL)
+                t_receipts.append(t_receipt)
+            } catch { continue } // Unproven receipt means conservative retransmission, never guessed delivery.
+        }
+        return t_receipts
     }
 }
 #endif

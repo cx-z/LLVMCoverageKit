@@ -35,7 +35,7 @@ flowchart LR
 
 1. 按 [服务端指引](https://github.com/cx-z/CodeCoverageServer/blob/main/README.zh-CN.md) 部署兼容服务，登记业务项目，在 Web 提交 MR 并取得 `cycle_id`。
 2. 准备宿主支持的 Xcode、内部 Coverage Debug 配置及兼容的 `coveragectl`。本仓库不包含该构建工具；若所选版本的公开资料未提供获取方式，请通过 [本仓库 Issues](https://github.com/cx-z/LLVMCoverageKit/issues) 确认后继续。
-3. 确认服务端支持 SDK 所需的上传格式。0.1.5 要求 gzip Run、indexed aggregate 对象和严格的 canonical metadata 回显；应先更新兼容服务端，再分发 SDK 测试包。
+3. 确认服务端支持 SDK 所需的上传格式。0.1.6 要求 gzip Run、indexed aggregate 对象和严格的 canonical metadata 回显；应先更新兼容服务端，再分发 SDK 测试包。
 
 同一服务可接收 iOS 与 Android，但 LLVM profile 仅进入匹配的 LLVM 分析链。服务可达不代表项目、Build 或分析依赖已经就绪。
 

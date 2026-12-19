@@ -2,6 +2,15 @@
 
 All notable changes to CodeCoverageKit are documented in this file.
 
+## 0.1.6 - 2026-12-19
+
+- Retire direct-upload and aggregate source data only after strict server acknowledgement and durable local confirmation, without waiting for server analysis.
+- Protect the entire active upload batch; retry interrupted or failed cleanup through existing lifecycle recovery, releasing receipts and manifests only after their dependencies finish.
+- Retire obsolete failed aggregate attempts only when all exact sources have independent delivery confirmation; retain unconfirmed or mismatched material.
+- Scope collection, recovery and upload to the current Bundle Cycle. Ignore other-Cycle files after overwrite installation; no historical SDK format migration is provided.
+- Preserve historical LLVM build-source provenance separately from current maintenance tools and add a read-only vendor integrity verifier.
+- Deleted local data cannot be retransmitted from the device. Downgrade to SDKs requiring retired payloads is unsupported; real-device overwrite-install and sudden-reboot validation remain pending.
+
 ## 0.1.4 - 2026-11-28
 
 - Bundle LLVM 20.1.8 offline profile merging inside the single CodeCoverageKit dependency for CocoaPods and SwiftPM; startup enables cross-launch merging with SDK-owned internal-test budgets.
